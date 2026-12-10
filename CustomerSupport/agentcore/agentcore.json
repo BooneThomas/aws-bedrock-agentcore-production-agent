@@ -30,6 +30,33 @@
           ]
         }
       }
+    },
+    {
+      "name": "EscalationAgent",
+      "build": "CodeZip",
+      "entrypoint": "main.py",
+      "codeLocation": "app/EscalationAgent/",
+      "runtimeVersion": "PYTHON_3_14",
+      "networkMode": "PUBLIC",
+      "protocol": "A2A",
+      "connections": [
+        {
+          "id": "gateway-customersupport-my-gateway-secure-sfwuytjnzl",
+          "to": {
+            "type": "gateway",
+            "arn": "arn:aws:bedrock-agentcore:us-east-1:236572658754:gateway/customersupport-my-gateway-secure-sfwuytjnzl",
+            "outboundAuth": {
+              "oauth": {
+                "providerArn": "arn:aws:bedrock-agentcore:us-east-1:236572658754:token-vault/default/oauth2credentialprovider/gateway-egress-oauth",
+                "scopes": [
+                  "default-m2m-resource-server-8391f7e0/read"
+                ],
+                "grantType": "CLIENT_CREDENTIALS"
+              }
+            }
+          }
+        }
+      ]
     }
   ],
   "memories": [
@@ -156,10 +183,6 @@
     {
       "name": "OrderResearchAgent",
       "path": "app/OrderResearchAgent"
-    },
-    {
-      "name": "Escalation",
-      "path": "app/Escalation"
     }
   ],
   "datasets": [],

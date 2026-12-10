@@ -170,6 +170,25 @@ Agent 2 is advisory only — it never approves or processes anything.
 Prompt rule: "Never state or imply that a refund has been approved or
 processed. Your output is a recommendation for a human manager."
 
+### Finding: Defense in Depth (Step 1 testing)
+
+In tests a and b, agent 2 attempted to call `ProcessRefund` via the gateway
+despite the system prompt saying "You only give advice" and "Never state or
+imply that a refund has been approved or processed." The Cedar policy engine
+blocked both calls (`refund_limit_policy`: amount >= $100 denied).
+
+**Lesson:** Prompt instructions are not a guarantee. An LLM may still attempt
+tool calls that violate its instructions — especially when the case summary
+mentions a refund amount and the tool is available. The Cedar policy engine
+is the enforcement layer; the prompt is a soft guide.
+
+This is **defense in depth**: the prompt reduces unnecessary tool calls, but
+the policy engine is the hard boundary. Both layers are needed:
+- Without the prompt, every escalation would trigger a ProcessRefund attempt
+  (wasting a gateway call that will be denied anyway).
+- Without the policy, a prompt-only restriction could be bypassed by prompt
+  injection or model drift.
+
 ### Naming: Harness → Export
 
 `agentcore export harness` defaults the runtime name to `<harnessName>Agent`.
