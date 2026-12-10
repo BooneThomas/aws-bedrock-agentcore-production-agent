@@ -8,3 +8,4 @@ __pycache__/
 cdk.out/
 *.egg-info/
 .claude/
+.workshop-labs/
