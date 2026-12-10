@@ -156,6 +156,10 @@
     {
       "name": "OrderResearchAgent",
       "path": "app/OrderResearchAgent"
+    },
+    {
+      "name": "Escalation",
+      "path": "app/Escalation"
     }
   ],
   "datasets": [],
