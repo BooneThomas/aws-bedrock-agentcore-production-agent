@@ -1,8 +1,8 @@
 [
   {
     "name": "default",
-    "description": "Default target (us-west-2)",
-    "account": "305999614267",
-    "region": "us-west-2"
+    "description": "Default target (us-east-1)",
+    "account": "236572658754",
+    "region": "us-east-1"
   }
 ]

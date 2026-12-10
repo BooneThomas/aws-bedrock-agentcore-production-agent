@@ -15,12 +15,12 @@
       "name": "my-gateway-secure",
       "config": {
         "agentCoreGateway": {
-          "gatewayArn": "arn:aws:bedrock-agentcore:us-west-2:305999614267:gateway/customersupport-my-gateway-secure-1o87yftraq",
+          "gatewayArn": "arn:aws:bedrock-agentcore:us-east-1:236572658754:gateway/customersupport-my-gateway-secure-sfwuytjnzl",
           "outboundAuth": {
             "oauth": {
-              "providerArn": "arn:aws:bedrock-agentcore:us-west-2:305999614267:token-vault/default/oauth2credentialprovider/gateway-egress-oauth",
+              "providerArn": "arn:aws:bedrock-agentcore:us-east-1:236572658754:token-vault/default/oauth2credentialprovider/gateway-egress-oauth",
               "scopes": [
-                "default-m2m-resource-server-840f2660/read"
+                "default-m2m-resource-server-8391f7e0/read"
               ],
               "grantType": "CLIENT_CREDENTIALS"
             }

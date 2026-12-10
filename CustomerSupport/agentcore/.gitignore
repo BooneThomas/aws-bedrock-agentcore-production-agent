@@ -13,3 +13,9 @@ cdk/node_modules/
 
 # Exception: Commit the State
 !.cli/deployed-state.json
+
+# Deploy phase scripts (ephemeral)
+.deploy-scripts/
+
+# Backup of full config
+agentcore.json.full
