@@ -7,6 +7,8 @@
 
 > **Disclaimer:** Kleine steekproef (n=6), LLM-judge scores, indicatief — niet statistisch significant.
 
+> **Eerlijkheid over de "before"-conditie:** De "before" (ESCALATION_ENABLED=false) is **niet** de echte v1 van de workshop. De v2-promptregels — "verzin geen contactgegevens", "zeg niet dat een refund goedgekeurd is tenzij een tool dat bevestigt", eerlijke fallback bij onbereikbare specialist — waren ook actief in de before-conditie. De echte v1 had deze regels niet en verzon daadwerkelijk adressen zoals `support@ourstore.com`. Hierdoor is de GoalSuccessRate in de before-conditie al 1.00 (assertions slagen), terwijl de echte v1 daar op zou falen. De meting vergelijkt dus "v2 zonder escalatie-tool" met "v2 met escalatie-tool", niet "v1 vs v2".
+
 ## Resultaten
 
 | Scenario | Before GSR | Before Help | After GSR | After Help | Delta Help |
