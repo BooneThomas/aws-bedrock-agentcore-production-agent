@@ -1,189 +1,143 @@
-# Production-Ready AI Agent on Amazon Bedrock AgentCore
+# Customer Support Agent with A2A Escalation — Amazon Bedrock AgentCore
 
-An end-to-end AI-powered customer support agent built with [Amazon Bedrock AgentCore](https://aws.amazon.com/bedrock/agentcore/) and the [Strands Agents SDK](https://github.com/strands-agents/sdk-python), deployed as a fully managed, serverless production system on AWS.
+An AI-powered customer support agent with a multi-agent escalation flow, built on [Amazon Bedrock AgentCore](https://aws.amazon.com/bedrock/agentcore/) and the [Strands Agents SDK](https://github.com/strands-agents/sdk-python).
 
-Built during the **Deloitte Student Innovation Summit 2026** in collaboration with **AWS** Solutions Architects.
+## v1 and v2
 
----
+**v1** was built by following the AWS workshop *"Getting Started with Amazon Bedrock AgentCore"* at the **Deloitte Student Innovation Summit 2026**. It covers Labs 1–10: a single-agent customer support system with memory, gateway tools, Cedar policies, online evaluation, A/B testing, and a declarative harness agent.
 
-## Overview
-
-This project demonstrates how to take an AI agent from local prototype to production-grade system. The agent serves as an intelligent customer support assistant for a fictional e-commerce company, capable of answering product questions, processing refunds within policy limits, checking warranties, searching the web, and remembering customers across sessions.
-
-What makes this more than a chatbot is the **production infrastructure** around it: authentication, persistent memory, centralized tool routing, fine-grained access policies, real-time observability, continuous evaluation, and automated optimization — all without managing servers.
-
-### Key Capabilities
-
-| Capability | Implementation |
-|---|---|
-| **Natural Language Understanding** | Claude Sonnet 4.6 via Amazon Bedrock (cross-region inference) |
-| **Persistent Memory** | Semantic + summarization strategies across sessions |
-| **Tool Routing** | Centralized AgentCore Gateway with Lambda-backed tools |
-| **Authentication** | Amazon Cognito with JWT-based access control |
-| **Access Governance** | Cedar policies enforcing refund limits and tool permissions |
-| **Observability** | CloudWatch traces, structured logs, real-time monitoring |
-| **Continuous Evaluation** | Built-in evaluators for goal success, correctness, and tool accuracy |
-| **Prompt Optimization** | AI-generated recommendations from production traces |
-| **A/B Testing** | Gateway-level traffic splitting between prompt variants |
-| **Zero-Code Agents** | Declarative harness agents with human-in-the-loop support |
-| **Web Interface** | Flask-based chat frontend with Cognito login flow |
+**v2** (`feature/a2a-escalation`) is my own extension: a second agent (EscalationAgent) that CustomerSupport can delegate to via the A2A protocol when a refund is denied by policy or the customer is frustrated. The escalation specialist independently verifies facts through the same gateway tools and returns a recommendation for a human manager — it never approves anything itself.
 
 ---
 
 ## Architecture
 
-![Full system architecture](images/lab8_architecture_diagram.png)
+```mermaid
+graph LR
+    Customer -->|HTTPS| Frontend["Frontend<br/>(Flask :8501)"]
+    Frontend -->|JWT| CS["Agent 1:<br/>CustomerSupport"]
+    CS -->|A2A / IAM| Esc["Agent 2:<br/>EscalationAgent"]
+    Esc -->|OAuth M2M| GW["Gateway<br/>(Cedar ENFORCE)"]
+    CS -->|JWT passthrough| GW
+    GW --> WC["Lambda:<br/>WarrantyCheck"]
+    GW --> PR["Lambda:<br/>ProcessRefund"]
+    CS -.->|MCP| Exa["Exa AI<br/>(web search)"]
+    CS -.->|Memory| Mem["AgentCore Memory<br/>(semantic + summary)"]
 
-The system consists of two agent runtimes sharing a common infrastructure layer:
+    style CS fill:#e1f5fe
+    style Esc fill:#fff3e0
+    style GW fill:#e8f5e9
+```
 
-- **CustomerSupport Agent** (Strands SDK) — Code-based agent with local tools, memory integration, and Gateway access
-- **OrderResearch Agent** (Harness) — Zero-code declarative agent with code interpreter, Gateway tools, and human-in-the-loop approval flows
-- **AgentCore Gateway** — Centralized tool routing with Cedar policy enforcement, connecting to Lambda functions (warranty check, refund processing) and web search
-- **AgentCore Memory** — Persistent semantic and summarization memory shared across agents
-- **Amazon Bedrock** — Claude Sonnet 4.6 foundation model via cross-region inference
+**Identity boundaries:**
+- Customer → Frontend → Agent 1: **JWT** (Cognito, CUSTOM_JWT authorizer)
+- Agent 1 → Agent 2: **IAM** (SigV4-signed `InvokeAgentRuntime`, no customer token)
+- Agent 2 → Gateway: **OAuth M2M** (client credentials via AgentCore token vault, `gateway-egress-oauth`)
+
+---
+
+## Key Design Decisions
+
+Summary here; full rationale with findings in [docs/DECISIONS.md](CustomerSupport/docs/DECISIONS.md).
+
+| Decision | Why |
+|---|---|
+| A2A with IAM, not JWT passthrough | Agent 2 acts on its own authority, not on behalf of a customer. IAM is the natural auth for runtime-to-runtime calls. |
+| Advice-only escalation | The specialist recommends; a human manager decides. The agent never claims a refund was approved. |
+| M2M identity for agent 2 | Agent 2 authenticates to the gateway with its own OAuth credential, subject to the same Cedar policies. |
+| `additionalPolicies` for IAM gap | The `connections` field in agentcore CLI 0.30.0 grants IAM on the runtime ARN, but `InvokeAgentRuntime` checks the runtime-endpoint sub-resource. A scoped policy file bridges the gap. |
+| Honest fallback prompts | If escalation fails, the agent says so — it never fabricates "your case has been flagged" when the tool call didn't succeed. |
+| Full byte accumulation for UTF-8 | Streaming chunks from `invoke_agent_runtime` can split multi-byte characters. Accumulate all bytes before decoding. |
+
+---
+
+## Testing
+
+### Cedar Policy Tests — 14/14 deterministic
+
+`scripts/test_policies.sh` tests all 3 Cedar policies with 2 identities (web user JWT, M2M OAuth) and boundary values:
+
+| Test | Expected | Identity |
+|---|---|---|
+| WarrantyCheck PROD-002 | ALLOW | Web user |
+| Refund $50 defective | ALLOW | Web user |
+| Refund $500 defective | DENY (amount ≥ 100) | Web user |
+| Refund $50 changed mind | DENY (reason) | Web user |
+| Refund $500 defective (ab_permit_all regression) | DENY | Web user |
+| Refund $99 defective (boundary) | ALLOW | Web user |
+| Refund $100 defective (boundary) | DENY | Web user |
+| *(same 7 tests repeated with M2M token)* | *(same results)* | M2M |
+
+### E2E Escalation Tests — 9/9 with log evidence
+
+`scripts/test_e2e_escalation.sh` runs 3 scenarios × 3 runs:
+- **Scenario a** ($249.99 broken Smart Watch) — expects escalation ✓
+- **Scenario b** ($79.99 defective headphones) — expects direct refund, no escalation ✓
+- **Scenario c** (frustrated customer) — expects escalation ✓
+
+Each test verifies: A2A call succeeded in Agent 1 logs, Agent 2 reached gateway (check_warranty in Agent 2 logs), agent never claims refund was approved.
+
+### Before/After Evaluation
+
+6 escalation-worthy scenarios evaluated with `agentcore run eval` using `Builtin.GoalSuccessRate` and `Builtin.Helpfulness`, plus assertions.
+
+| Scenario | Before Help | After Help | Delta |
+|---|---|---|---|
+| $249.99 Smart Watch broken | 0.67 | 1.00 | **+0.33** |
+| $129.99 Keyboard dead on arrival | 0.83 | 0.83 | 0.00 |
+| Frustrated customer (3x contact) | 0.83 | 0.67 | -0.16 |
+| $109.98 Double charge | 0.67 | 0.83 | +0.16 |
+| $39.99 Laptop Stand damaged | 0.83 | 0.67 | -0.16 |
+| Loyal customer threatening to leave | 0.67 | 0.83 | +0.16 |
+| **Average** | **0.75** | **0.81** | **+0.06** |
+
+GoalSuccessRate: 1.00 in both conditions. Full results with judge explanations in [docs/eval/results.md](CustomerSupport/docs/eval/results.md).
+
+> **Disclaimer:** Small sample (n=6), LLM judge, indicative only. The "before" condition used v2 prompts (honest fallback rules), not the original v1 prompts. See results.md for details.
+
+---
+
+## Findings & Lessons Learned
+
+1. **`ab_permit_all` bypassed the $100 refund limit in v1.** The workshop's Cedar policy `ab_permit_all` grants all actions for any authenticated user. Because Cedar permits are additive, this made `refund_limit_policy` meaningless — a $500 defective refund was allowed. The `forbid` on non-defective reasons still blocked (forbid always wins). The fix: scope the permit to the A/B target action only, or run in LOG_ONLY mode.
+
+2. **Prompt instructions fail; policies hold (defense in depth).** Agent 2's system prompt says "you only give advice", yet the LLM still calls ProcessRefund. Cedar denies it because `amount ≥ 100`. The policy engine is the real guardrail; the prompt is a suggestion.
+
+3. **False-positive test method.** Grepping agent output for "escalat" to detect escalation produced false positives — the agent says "I'll escalate this" even when the tool isn't available. The fixed test checks Agent 1 logs for "A2A escalation succeeded" and Agent 2 logs for gateway calls.
+
+4. **IAM gap in `connections` (CLI 0.30.0).** The `connections` field generates an IAM grant on `runtime/<id>`, but `InvokeAgentRuntime` checks `runtime/<id>/runtime-endpoint/DEFAULT`. The policy doesn't match. Workaround: `additionalPolicies` with a scoped policy file.
+
+5. **Gateway token only available in request context.** The Workload Access Token (WAT) is set per-request by the Runtime platform, not at cold start. Module-level MCP gateway client initialization fails with 403. Fix: defer `get_all_gateway_mcp_clients()` into the per-request agent factory.
+
+6. **A2A response lives in `artifacts[]`, not `status.message`.** The `StrandsA2AExecutor` places agent output in `result.artifacts[].parts[]`. Parsing `result.status.message.parts` returns nothing.
+
+---
+
+## Known Limitations
+
+- **A2A latency: 10–16 seconds.** The escalation round-trip includes Agent 2 cold start, model calls, and gateway tool calls. The frontend handles this (no timeout), but it's noticeable.
+- **Cold start.** Both runtimes have cold start latency. A warmup script (`scripts/warmup_escalation.sh`) pre-warms Agent 2.
+- **LLM reason category.** The agent must map customer language to Cedar-compatible categories ("defective", "changed my mind", "wrong product"). It sometimes picks the wrong category, causing unexpected policy denials.
+- **Warranty data gap.** The warranty check Lambda returns a fixed expiry date regardless of actual purchase date. A real system would query an order database.
 
 ---
 
 ## Screenshots
 
-### Chat Interface
-The customer-facing web interface with real-time streaming responses. The agent recognizes returning customers through persistent memory and uses tools to look up product information and return policies.
+> Placeholder directory at `images/v2/` — screenshots to be added:
 
-![Chat UI — Product catalog lookup](images/chat-ui-products.png)
+- `images/v2/frontend-escalation.png` — Chat UI showing escalation flow
+- `images/v2/trace-agent1-agent2.png` — CloudWatch trace with agent 1 → agent 2 → gateway
+- `images/v2/policy-tests-14-14.png` — Terminal output of test_policies.sh
+- `images/v2/console-runtimes.png` — AgentCore console showing both runtimes
 
-![Chat UI — Return policy query](images/chat-ui-return-policy.png)
-
-### Observability — Trace Waterfall
-End-to-end distributed trace showing every span in a single agent invocation: model calls to Claude Sonnet 4.6, memory retrieval, tool execution via the Gateway (warranty check, return policy), and event logging — all with timing data.
-
-![Trace timeline waterfall](images/trace-timeline-waterfall.png)
-
-### Deployed Runtimes
-Three runtimes deployed on AgentCore: the primary CustomerSupport agent (Version 11), the A/B testing variant, and the zero-code Harness agent — all in Ready state.
-
-![Runtimes overview](images/runtimes-overview.png)
-
-### Gateway Tool Routing
-The AgentCore Gateway with three targets: Lambda-backed warranty check and refund processing tools, plus an HTTP runtime target for A/B testing traffic.
-
-![Gateway targets](images/gateway-targets.png)
-
-### Continuous Evaluation
-Two online evaluation configurations monitoring agent quality: QualityMonitor (GoalSuccessRate, Correctness, ToolSelectionAccuracy) and ABQualityMonitor for A/B testing.
-
-![Evaluation configurations](images/evaluation-configurations.png)
+Existing v1 screenshots in `images/` remain valid for the base workshop features.
 
 ---
 
-## Project Structure
+## Redeployment
 
-```
-CustomerSupport/
-├── app/
-│   ├── CustomerSupport/           # Primary agent
-│   │   ├── main.py                # Agent entry point (Strands + Memory + Gateway)
-│   │   ├── model/load.py          # Bedrock model config (Claude Sonnet 4.6)
-│   │   ├── memory/session.py      # AgentCore Memory session manager
-│   │   ├── mcp_client/client.py   # MCP web search client
-│   │   ├── tool/                   # Gateway tool schemas (warranty, refund)
-│   │   └── frontend/              # Flask chat UI with Cognito auth
-│   │       ├── frontend.py
-│   │       └── templates/index.html
-│   │
-│   ├── CustomerSupportAB/         # A/B testing variant (config-bundle aware)
-│   │   └── main.py                # Dedicated runtime with dynamic prompt hook
-│   │
-│   └── OrderResearchAgent/        # Zero-code harness agent
-│       ├── harness.json           # Declarative agent config
-│       └── test_hitl.py           # Human-in-the-loop test script
-│
-└── agentcore/
-    ├── agentcore.json             # Full infrastructure declaration
-    └── cdk/                       # Auto-generated CDK (managed by CLI)
-```
-
----
-
-## Technical Deep Dive
-
-### 1. Agent Foundation
-
-The core agent is built with the **Strands Agents SDK**, a lightweight Python framework for building tool-using agents. It uses Claude Sonnet 4.6 through Amazon Bedrock's cross-region inference for optimal throughput and resilience.
-
-```python
-agent = Agent(
-    model=BedrockModel(model_id="global.anthropic.claude-sonnet-4-6"),
-    session_manager=get_memory_session_manager(session_id, user_id),
-    system_prompt=SYSTEM_PROMPT,
-    tools=[get_return_policy, get_product_info, gateway_tools, mcp_client]
-)
-```
-
-Local tools handle product catalog lookups and return policy queries. Remote tools (warranty checks, refund processing) are exposed as Lambda functions through the AgentCore Gateway, keeping sensitive operations serverless and independently scalable.
-
-### 2. Persistent Memory
-
-AgentCore Memory provides cross-session persistence through two strategies:
-
-- **Semantic Memory** — Extracts and stores factual information (customer names, preferences, order history) in user-scoped namespaces, retrievable by relevance
-- **Summarization Memory** — Compresses conversation history into summaries, providing continuity when a customer returns days later
-
-Memory namespaces use variable substitution (`/users/{actorId}/facts`) to automatically isolate each customer's data.
-
-### 3. Gateway & Tool Routing
-
-The AgentCore Gateway centralizes all remote tool access behind a single authenticated endpoint. Tools are defined declaratively — Lambda ARNs with JSON schemas — and the gateway handles routing, authentication forwarding, and policy enforcement.
-
-This design decouples tool implementation from the agent: new tools can be added or swapped without touching agent code.
-
-### 4. Identity & Access Control
-
-Authentication flows through Amazon Cognito:
-- **User-facing**: Authorization code flow with PKCE for the web frontend
-- **Machine-to-machine**: Client credentials grant for service-to-service communication (e.g., harness-to-gateway OAuth)
-
-The AgentCore Runtime validates JWT tokens and extracts user identity from claims, ensuring every request is authenticated and attributable.
-
-### 5. Cedar Policy Governance
-
-Fine-grained access control is implemented through Cedar policies on the Gateway's policy engine:
-
-- **Refund limits** — Permits refund processing only when `amount < 100`
-- **Reason requirements** — Forbids refund processing unless the reason contains "defective"
-- **Tool-level permissions** — Controls which authenticated principals can invoke which tools
-
-Policies run in `ENFORCE` mode, meaning violations are blocked at the gateway before reaching the Lambda function.
-
-### 6. Observability
-
-Every agent invocation is traced end-to-end through AWS X-Ray and CloudWatch:
-- Full request traces showing tool calls, model invocations, and latency breakdowns
-- Structured runtime logs with configurable verbosity
-- Transaction Search for querying traces across time ranges
-
-### 7. Continuous Evaluation
-
-Online evaluation pipelines monitor agent quality in real-time using built-in evaluators:
-- **Goal Success Rate** — Did the agent achieve what the user asked?
-- **Correctness** — Are the agent's responses factually accurate?
-- **Tool Selection Accuracy** — Did the agent pick the right tools?
-
-Evaluators run on a configurable sampling rate (100% during development) and feed into the optimization loop.
-
-### 8. Prompt Optimization & A/B Testing
-
-The optimization pipeline uses real production traces to generate AI-powered recommendations for system prompts and tool descriptions. These recommendations are deployed as **Config Bundles** — versioned, immutable configuration snapshots.
-
-A/B testing splits gateway traffic between a control prompt and a treatment (optimized) prompt, with an online evaluator measuring the impact. The dedicated `CustomerSupportAB` runtime uses a `BeforeModelCallEvent` hook to dynamically apply the active config bundle's system prompt before each model call.
-
-### 9. Zero-Code Harness Agent
-
-The `OrderResearchAgent` demonstrates AgentCore Harness — a declarative approach to building agents without writing framework code. Defined entirely in `harness.json`, it includes:
-- **Code Interpreter** with shell access and filesystem persistence
-- **Gateway tool integration** via OAuth outbound authentication
-- **Inline functions** for human-in-the-loop workflows (manager approval for exception refunds)
-
-The HITL flow uses the `invoke_harness` API with pause/resume semantics: the agent pauses with `stopReason: "tool_use"` when it needs human input, and the caller resumes it with the decision.
+See [docs/REDEPLOY.md](CustomerSupport/docs/REDEPLOY.md) for step-by-step instructions to redeploy in a fresh AWS Workshop Studio account, including all known issues and their fixes.
 
 ---
 
@@ -194,45 +148,25 @@ The HITL flow uses the `invoke_harness` API with pause/resume semantics: the age
 | Foundation Model | Claude Sonnet 4.6 (Amazon Bedrock, cross-region) |
 | Agent Framework | Strands Agents SDK (Python) |
 | Infrastructure | Amazon Bedrock AgentCore (Runtime, Memory, Gateway, Identity) |
-| Authentication | Amazon Cognito (JWT + OAuth 2.0) |
-| Policy Engine | Cedar (via AgentCore Gateway) |
-| Remote Tools | AWS Lambda |
-| Web Search | Exa AI (MCP) / AWS-managed Web Search Connector |
-| Frontend | Flask + Vanilla JS |
-| IaC | AgentCore CLI + AWS CDK (auto-managed) |
-| Observability | AWS X-Ray + CloudWatch |
-
----
-
-## Development Workflow
-
-The project was built iteratively, progressively layering production capabilities onto the base agent:
-
-1. **Prototype** — Scaffolded with `agentcore create`, added domain-specific tools, tested locally with `agentcore dev`
-2. **Memory** — Added semantic and summarization memory for cross-session persistence
-3. **Gateway & Tools** — Centralized remote tools (warranty, refund) behind an authenticated gateway
-4. **Security** — Enabled JWT authentication, Cognito integration, and custom header allowlisting
-5. **Observability** — Configured traces, logs, and Transaction Search for production monitoring
-6. **Evaluation** — Set up continuous online evaluation with built-in quality metrics
-7. **Frontend** — Built a Flask chat interface with Cognito login and streaming responses
-8. **Governance** — Implemented Cedar policies for refund limits, reason validation, and tool-level access control
-9. **Harness** — Created a declarative zero-code agent with code interpreter, gateway tools, and human-in-the-loop
-10. **Optimization** — Generated AI recommendations from traces, deployed as config bundles with A/B testing
-
-Each layer builds on the previous, demonstrating how AgentCore handles the undifferentiated heavy lifting of taking agents to production.
+| Multi-Agent | A2A protocol via `StrandsA2AExecutor` + `invoke_agent_runtime` |
+| Authentication | Amazon Cognito (USER_PASSWORD_AUTH for frontend, client credentials for M2M) |
+| Policy Engine | Cedar (ENFORCE mode, 3 policies) |
+| Remote Tools | AWS Lambda (WarrantyCheck, ProcessRefund) |
+| Web Search | Exa AI (direct MCP, not via gateway) |
+| Frontend | Flask + Vanilla JS with SSE streaming |
+| IaC | AgentCore CLI 0.30.0 + AWS CDK |
+| Observability | AWS X-Ray + CloudWatch (Transaction Search, 100% sampling) |
 
 ---
 
 ## Context
 
-This project was built at the **Deloitte Student Innovation Summit 2026**, a collaborative event exploring the intersection of generative AI and enterprise-grade cloud infrastructure. The focus was on understanding the full lifecycle of deploying AI agents to production — moving beyond prompt engineering into the systems engineering challenges of authentication, governance, observability, and continuous optimization.
+Built at the **Deloitte Student Innovation Summit 2026**. v1 follows the AWS workshop labs. v2 is an independent extension exploring multi-agent patterns on AgentCore.
 
-![AWS Workshop Studio — Deloitte Student Innovation Summit 2026](images/workshop-studio-dashboard.png)
-
-![Deloitte AI Masterclass Certificate — Build Your Own AI Agent](images/deloitte-certificate.png)
+![Deloitte AI Masterclass Certificate](images/deloitte-certificate.png)
 
 ---
 
 ## License
 
-This project was built for educational and demonstration purposes during the Deloitte Student Innovation Summit 2026.
+This project was built for educational and demonstration purposes.
