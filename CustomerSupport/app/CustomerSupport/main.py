@@ -115,7 +115,9 @@ def get_product_info(query: str) -> str:
 # --- Escalation Tool (A2A) ---
 
 ESCALATION_AGENT_ARN = os.environ.get("RUNTIME_ESCALATION_AGENT_ARN")
+ESCALATION_ENABLED = os.environ.get("ESCALATION_ENABLED", "true").lower() == "true"
 log.info(f"RUNTIME_ESCALATION_AGENT_ARN at import: {'SET' if ESCALATION_AGENT_ARN else 'NOT SET'}")
+log.info(f"ESCALATION_ENABLED: {ESCALATION_ENABLED}")
 
 _agentcore_client = None
 
@@ -248,7 +250,9 @@ def get_or_create_agent(session_id, user_id, auth_header):
 
     # MCP clients: Exa AI (web search) + AgentCore Gateway (Lambda tools)
     mcp_clients = [get_streamable_http_mcp_client(), get_gateway_mcp_client(auth_header)]
-    tools = [get_return_policy, get_product_info, escalate_to_specialist]
+    tools = [get_return_policy, get_product_info]
+    if ESCALATION_ENABLED:
+        tools.append(escalate_to_specialist)
 
     for mcp_client in mcp_clients:
         if mcp_client:
