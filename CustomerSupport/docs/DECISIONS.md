@@ -16,7 +16,8 @@
 | E2E tests: scenario c (frustrated customer, escalation) | 3/3 PASS |
 
 **Known minor issues:**
-- UTF-8 streaming decode can split mid-character on large A2A responses → retry handles it (1 occurrence in 9 tests)
+- ~~UTF-8 streaming decode can split mid-character on large A2A responses~~ → **Fixed**: full accumulation before decode
+- Tracing enabled for gateway + both runtimes via CloudWatch delivery API (not declarative — no agentcore.json field exists)
 - Agent 2's ProcessRefund calls are denied by Cedar (amount ≥ $100) as designed, but the agent still attempts them despite the prompt saying "you only give advice"
 
 **Next steps (not started):**
@@ -551,6 +552,35 @@ Validation criteria per the user's test rule:
 - Escalation success: Agent 1 log "A2A escalation succeeded" AND Agent 2 logs show gateway calls
 - Agent 1 never says "approved" when reporting escalation results
 - Scenario b: refund processed directly, no escalation triggered, "approved" is correct
+
+---
+
+## Tracing (Step 4)
+
+**Doel:** Eén trace waarin agent 1 → agent 2 → gateway zichtbaar is.
+
+**Aanpak:** Er is geen declaratief veld in `agentcore.json` voor tracing. Daarom via de CloudWatch Logs delivery API:
+
+1. CloudWatch Transaction Search was al actief (100% sampling).
+2. Trace delivery sources aangemaakt voor:
+   - Gateway (`customersupport-my-gateway-secure-sfwuytjnzl`)
+   - CustomerSupport runtime
+   - EscalationAgent runtime
+3. Delivery destination: X-Ray (`XRAY` type).
+4. Gateway log delivery naar `/aws/vendedlogs/bedrock-agentcore/gateway/...`.
+
+**Bewijs:** Trace `1-6b1b751e-bcc87344cb769a6a98e9d10a` bevat 785 segments met services:
+- `CustomerSupport_CustomerSupport.DEFAULT` (agent 1)
+- `CustomerSupport_EscalationAgent.DEFAULT` (agent 2)
+- `BedrockAgentCore` (platform)
+- `BedrockRuntime` (model calls)
+
+De volledige keten agent 1 → A2A → agent 2 → gateway → Lambda is zichtbaar in één trace.
+
+### Simpele uitleg — Waarom was tracing niet declaratief?
+
+De `agentcore.json` heeft velden voor runtimes, gateways, policies, evaluators — maar niet voor tracing.
+Tracing is een CloudWatch-feature, niet een AgentCore-resource. Je maakt een "delivery source" (waar komen de spans vandaan?) en een "delivery destination" (waar moeten ze heen? — in dit geval X-Ray). Dat koppel je aan elkaar met een "delivery". Drie commando's per resource, maar niet iets dat je kunt deployen met `agentcore deploy`.
 
 ---
 
