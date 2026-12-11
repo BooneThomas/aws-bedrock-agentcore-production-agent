@@ -254,3 +254,18 @@ newer version (e.g. 1.3.0). Install 0.30.0 to `~/.local`:
 npm install -g @aws/agentcore@0.30.0 --prefix ~/.local
 export PATH="$HOME/.local/bin:$PATH"
 ```
+
+### 6. `connections` does not grant `InvokeAgentRuntime` on runtime-endpoint
+The `connections` field with `type: "runtime"` generates an IAM grant on
+the runtime ARN (`runtime/<id>`), but the `InvokeAgentRuntime` API checks
+authorization on the runtime-endpoint sub-resource
+(`runtime/<id>/runtime-endpoint/DEFAULT`). The policy does not match.
+
+**Fix:** Add `additionalPolicies` on the calling runtime in `agentcore.json`:
+```json
+"additionalPolicies": ["escalation-invoke-policy.json"]
+```
+The policy file (`app/CustomerSupport/escalation-invoke-policy.json`) grants
+`bedrock-agentcore:InvokeAgentRuntime` on
+`...runtime/CustomerSupport_EscalationAgent-*/runtime-endpoint/*`.
+This deploys via CDK — no manual IAM changes needed.

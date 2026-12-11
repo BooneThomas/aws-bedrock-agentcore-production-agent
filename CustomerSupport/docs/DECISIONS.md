@@ -319,6 +319,87 @@ may not have the env var until they are replaced. The import-time log line
 makes this diagnosable. Cold starts on agent 2 are a separate issue (expected
 for serverless A2A runtimes).
 
+## Finding: IAM Policy Gap — `connections` vs `runtime-endpoint` (Step 2 testing)
+
+The CDK `connections` field on CustomerSupport generates an IAM policy that grants
+`bedrock-agentcore:InvokeAgentRuntime` on the EscalationAgent runtime ARN:
+
+```
+Resource: arn:aws:bedrock-agentcore:us-east-1:236572658754:runtime/CustomerSupport_EscalationAgent-57VGc0Fy6V
+```
+
+However, the `InvokeAgentRuntime` API evaluates authorization against the
+**runtime-endpoint** sub-resource:
+
+```
+Resource: arn:aws:bedrock-agentcore:us-east-1:236572658754:runtime/CustomerSupport_EscalationAgent-57VGc0Fy6V/runtime-endpoint/DEFAULT
+```
+
+These are different IAM resource ARNs. The policy does not match because the
+base ARN does not implicitly cover sub-resources.
+
+**Evidence:**
+```
+AccessDeniedException: User: arn:aws:sts::236572658754:assumed-role/AgentCore-CustomerSupport-
+ApplicationAgentCustomerS-PssyoIe9d52t/AgentCore-MicroVM-e2232edd-DEFAULT is not authorized
+to perform: bedrock-agentcore:InvokeAgentRuntime on resource:
+...runtime/CustomerSupport_EscalationAgent-57VGc0Fy6V/runtime-endpoint/DEFAULT
+because no identity-based policy allows the bedrock-agentcore:InvokeAgentRuntime action
+```
+
+**Fix:** Added `additionalPolicies` on the CustomerSupport runtime in
+`agentcore.json`, pointing to `escalation-invoke-policy.json`. This grants
+`InvokeAgentRuntime` on `...CustomerSupport_EscalationAgent-*/runtime-endpoint/*`
+(wildcard to survive redeploys). This is declarative and deploys via CDK — no
+manual IAM changes required.
+
+**Likely cause:** The `@aws/agentcore-cdk` L3 construct (CLI 0.30.0) generates
+the IAM grant on the runtime ARN but does not include the `/runtime-endpoint/*`
+suffix needed by the `InvokeAgentRuntime` API.
+
+## Finding: Async Event Loop Bug in A2AAgent Call (Step 2 testing)
+
+The original escalation code used:
+```python
+result = asyncio.get_event_loop().run_until_complete(escalation_agent.invoke_async(message))
+```
+
+This always failed with: `There is no current event loop in thread 'asyncio_1'`.
+The Strands SDK runs `@tool` functions in an async worker thread that has no
+default event loop. `asyncio.get_event_loop()` raises `RuntimeError` in that
+context.
+
+**Evidence:** Every A2A call in the logs (48 attempts, 0 successes) failed
+with this error or the subsequent IAM error (after switching to boto3).
+
+The `A2AAgent.__call__()` synchronous wrapper would fix the asyncio issue
+(it uses `run_async()` internally), but the IAM policy gap would still block
+the call. The final fix uses `boto3.invoke_agent_runtime()` which handles
+SigV4 signing natively via the execution role credentials.
+
+## Finding: False-Positive Escalation Test Detection (Step 2 testing)
+
+Earlier E2E tests detected escalation success by grepping agent 1's output
+text for keywords like "escalat|specialist|manager". This produced false
+positives: agent 1 mentions "escalation" in its fallback message even when
+the actual A2A call failed. In reality, **zero** A2A calls succeeded before
+the IAM fix.
+
+**New test rule:** An escalation is only considered successful when BOTH:
+1. Agent 1's logs show `A2A escalation succeeded in Xs`
+2. EscalationAgent's logs show the incoming request and its own gateway calls
+
+## Finding: Reason Normalization as Input Categorization (Step 2 testing)
+
+The TOOL PARAMETER RULES added to agent 1's system prompt instruct the LLM
+to map customer descriptions to business categories: "broken" → "defective",
+"buyer's remorse" → "changed my mind", "shipping error" → "wrong product".
+This is legitimate input normalization — the LLM translates natural language
+into the controlled vocabulary the Cedar policy expects. The policy itself
+remains the enforcement layer. The normalization is non-deterministic (the LLM
+may still choose unexpected words), but `scripts/test_policies.sh` proves the
+policies work correctly with deterministic inputs.
+
 ---
 
 ## Uitleg in simpele woorden

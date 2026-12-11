@@ -30,6 +30,7 @@
           ]
         }
       },
+      "additionalPolicies": ["escalation-invoke-policy.json"],
       "connections": [
         {
           "id": "escalation-agent",

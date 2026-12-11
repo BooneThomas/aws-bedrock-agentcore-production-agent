@@ -1,14 +1,15 @@
 from strands import Agent, tool
 from strands.telemetry.config import StrandsTelemetry
-from strands.agent.a2a_agent import A2AAgent
 from bedrock_agentcore.runtime import BedrockAgentCoreApp
-from bedrock_agentcore.runtime.a2a import build_runtime_url
 from model.load import load_model
 from mcp_client.client import get_streamable_http_mcp_client, get_gateway_mcp_client
 from memory.session import get_memory_session_manager
-import asyncio
+import boto3
+import json
 import jwt
 import os
+import time
+from uuid import uuid4
 
 StrandsTelemetry().setup_otlp_exporter()
 
@@ -36,12 +37,23 @@ warranty?") can be recorded as ownership. Therefore:
 Use <user_context> to choose which tool to call and to address the customer by name — never
 as a product fact you repeat back to them.
 
+TOOL PARAMETER RULES:
+- When calling ProcessRefund, set the reason parameter to the business category.
+  Use the word "defective" when the item is broken, damaged, faulty, or not working.
+  Use "changed my mind" for buyer's remorse. Use "wrong product" for shipping errors.
+  The policy engine matches on these exact categories.
+
 ESCALATION RULES:
 - If a refund is denied by the policy engine, or the customer is clearly frustrated,
   use escalate_to_specialist to get an independent recommendation from the escalation team.
 - The escalation specialist's response is a RECOMMENDATION for a human manager, not an approval.
   NEVER tell the customer a refund has been approved or processed based on the specialist's output.
   Instead, say the case has been reviewed and a recommendation has been sent to a manager.
+- If escalate_to_specialist returns an error or says the specialist was not reachable,
+  tell the customer honestly that the specialist is currently unavailable and you will
+  ensure a manager reviews their case. NEVER say the case was "flagged for manager review"
+  or "recommendation has been sent" if the tool call failed — that implies the escalation
+  succeeded when it did not.
 - NEVER invent contact details such as email addresses, phone numbers, or URLs.
   If you do not know the real contact information, say "our support team will follow up"."""
 
@@ -104,6 +116,56 @@ def get_product_info(query: str) -> str:
 ESCALATION_AGENT_ARN = os.environ.get("RUNTIME_ESCALATION_AGENT_ARN")
 log.info(f"RUNTIME_ESCALATION_AGENT_ARN at import: {'SET' if ESCALATION_AGENT_ARN else 'NOT SET'}")
 
+_agentcore_client = None
+
+def _get_agentcore_client():
+    global _agentcore_client
+    if _agentcore_client is None:
+        region = ESCALATION_AGENT_ARN.split(":")[3] if ESCALATION_AGENT_ARN else "us-east-1"
+        _agentcore_client = boto3.client("bedrock-agentcore", region_name=region)
+    return _agentcore_client
+
+
+def _invoke_a2a(arn, message_text, timeout=90):
+    """Send an A2A JSON-RPC message via invoke_agent_runtime (SigV4-signed)."""
+    client = _get_agentcore_client()
+    jsonrpc_msg = {
+        "jsonrpc": "2.0",
+        "id": f"esc-{uuid4().hex[:8]}",
+        "method": "message/send",
+        "params": {
+            "message": {
+                "role": "user",
+                "parts": [{"kind": "text", "text": message_text}],
+                "messageId": uuid4().hex,
+            }
+        },
+    }
+    response = client.invoke_agent_runtime(
+        agentRuntimeArn=arn,
+        runtimeSessionId=f"escalation-{uuid4()}",
+        payload=json.dumps(jsonrpc_msg).encode(),
+    )
+    content_type = response.get("contentType", "")
+    body_parts = []
+    if "text/event-stream" in content_type:
+        for line in response["response"].iter_lines(chunk_size=10):
+            if line:
+                decoded = line.decode("utf-8")
+                if decoded.startswith("data: "):
+                    body_parts.append(decoded[6:])
+    else:
+        for chunk in response.get("response", []):
+            body_parts.append(chunk.decode("utf-8"))
+    raw = "".join(body_parts)
+    result = json.loads(raw)
+    task = result.get("result", {})
+    status_msg = task.get("status", {}).get("message", {})
+    parts = status_msg.get("parts", [])
+    texts = [p["text"] for p in parts if p.get("kind") == "text" and "text" in p]
+    return "\n".join(texts) if texts else None
+
+
 @tool
 def escalate_to_specialist(case_summary: str, order_id: str = "", amount: float = 0.0, reason: str = "") -> str:
     """Escalate a difficult case to the escalation specialist for review.
@@ -124,26 +186,31 @@ def escalate_to_specialist(case_summary: str, order_id: str = "", amount: float 
         log.warning("RUNTIME_ESCALATION_AGENT_ARN is not set — escalation unavailable")
         return "Escalation service is not available. Please ask the customer to contact support directly for further assistance with their case."
 
-    try:
-        url = build_runtime_url(ESCALATION_AGENT_ARN)
-        escalation_agent = A2AAgent(endpoint=url, timeout=120)
-        parts = ["ESCALATION CASE:"]
-        if order_id:
-            parts.append(f"Order: {order_id}")
-        if amount:
-            parts.append(f"Amount: ${amount}")
-        if reason:
-            parts.append(f"Reason: {reason}")
-        parts.append(f"Summary: {case_summary}")
-        message = "\n".join(parts)
-        result = asyncio.get_event_loop().run_until_complete(
-            escalation_agent.invoke_async(message)
-        )
-        content = result.message.get("content", [])
-        texts = [block["text"] for block in content if "text" in block]
-        return "\n".join(texts) if texts else "The escalation specialist did not return a recommendation."
-    except Exception as e:
-        return f"Could not reach the escalation specialist at this time. Error: {e}. Please let the customer know their case will be reviewed by a manager and they will be contacted."
+    parts = ["ESCALATION CASE:"]
+    if order_id:
+        parts.append(f"Order: {order_id}")
+    if amount:
+        parts.append(f"Amount: ${amount}")
+    if reason:
+        parts.append(f"Reason: {reason}")
+    parts.append(f"Summary: {case_summary}")
+    message = "\n".join(parts)
+
+    max_attempts = 2
+    for attempt in range(1, max_attempts + 1):
+        t0 = time.time()
+        try:
+            result_text = _invoke_a2a(ESCALATION_AGENT_ARN, message)
+            elapsed = time.time() - t0
+            log.info(f"A2A escalation succeeded on attempt {attempt} in {elapsed:.1f}s")
+            return result_text or "The escalation specialist did not return a recommendation."
+        except Exception as e:
+            elapsed = time.time() - t0
+            log.warning(f"A2A escalation attempt {attempt}/{max_attempts} failed in {elapsed:.1f}s: {e}")
+            if attempt < max_attempts:
+                time.sleep(5)
+
+    return "Could not reach the escalation specialist after retrying. Please let the customer know their case will be reviewed by a manager and they will be contacted."
 
 # --- Agent Setup ---
 

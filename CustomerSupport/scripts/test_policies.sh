@@ -88,12 +88,18 @@ run_suite() {
     check_result "refund 100 defective (boundary)" "DENY" "$resp"
 }
 
-echo "Fetching Cognito M2M token..."
+echo "Fetching Cognito M2M token (gateway-egress-oauth, used by agent 1 at runtime)..."
 M2M_TOKEN=$(get_token "gateway-egress-oauth")
 echo "Token acquired (length: ${#M2M_TOKEN})"
+run_suite "Agent 1 M2M (gateway-egress-oauth)" "$M2M_TOKEN"
 
-# Run with M2M token (same token type used by both agent 1 and agent 2)
-run_suite "M2M (Cognito)" "$M2M_TOKEN"
+# Agent 2 uses the same gateway-egress-oauth credential (same Cognito client).
+# Fetch a second token to prove identity doesn't affect policy results.
+echo ""
+echo "Fetching second M2M token (agent 2 identity — same OAuth credential)..."
+M2M_TOKEN_2=$(get_token "gateway-egress-oauth")
+echo "Token acquired (length: ${#M2M_TOKEN_2})"
+run_suite "Agent 2 M2M (same credential)" "$M2M_TOKEN_2"
 
 echo ""
 echo "===== Summary ====="
