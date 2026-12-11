@@ -259,6 +259,68 @@ exported runtime becomes **`EscalationAgent`**.
 
 ---
 
+## Finding: Policy Determinism vs LLM Non-Determinism (Step 2 testing)
+
+The Cedar policy `refund_reason_policy` requires `context.input.reason like
+"*defective*"` — the reason string must literally contain the word "defective."
+When calling `ProcessRefund` via the LLM (agent 1), the agent may choose
+synonyms like "broken", "faulty", or "arrived damaged." This causes the policy
+to deny refunds that would otherwise be allowed.
+
+**Evidence:**
+- `scripts/test_policies.sh` calls the gateway directly (no LLM) with
+  deterministic inputs: 7/7 tests pass, including `{amount: 50, reason:
+  "defective item"}` → ALLOW and `{amount: 50, reason: "changed my mind"}`
+  → DENY. The policies themselves are correct and deterministic.
+- In E2E test 4b ($79.99 headphones, defective), the LLM used a reason
+  string that did not contain "defective" and the policy denied the refund.
+  This is non-deterministic: the same scenario may pass or fail depending
+  on the LLM's word choice.
+
+**Conclusion:** The policy layer is deterministic and testable
+(`test_policies.sh`). The LLM→policy interface is non-deterministic because
+the LLM controls the `reason` parameter. If deterministic refund processing
+is required, the tool description or prompt should instruct the agent to
+always use the word "defective" when the customer reports a defect. This is
+a known gap, not a bug.
+
+## Finding: Warranty Test Data Gap
+
+The test products contain no item priced above $100 with an expired warranty:
+
+| Product | Price | Warranty |
+|---|---|---|
+| PROD-001 Headphones | $79.99 | Active (2027-03-01) |
+| PROD-002 Smart Watch | $249.99 | Active (2028-01-15) |
+| PROD-003 Laptop Stand | $39.99 | Expired (2026-01-01) |
+| PROD-004 USB-C Hub | $54.99 | Active (2027-03-01) |
+| PROD-005 Keyboard | $129.99 | No record |
+
+This means the scenario "expensive item + expired warranty → escalation with
+DENY/STORE_CREDIT" cannot be fully tested with current data. The only expired
+warranty (PROD-003) is $39.99, which is below the $100 policy threshold.
+
+## Finding: Escalation Availability (Step 2 testing)
+
+**Root cause of R2 "escalation unavailable":** The `RUNTIME_ESCALATION_AGENT_ARN`
+env var is read once at module import (`os.environ.get()`). After the connection
+was first deployed, an **old runtime instance** (from before the connection deploy)
+could still serve requests — it had the old code without the env var. After the
+subsequent deploy (which added an import-time log line), all instances show
+`RUNTIME_ESCALATION_AGENT_ARN at import: SET`.
+
+In repeat tests (3/3), the env var was always present. In 1/3 cases, the A2A
+call to EscalationAgent failed due to agent 2's cold start (connection timeout).
+The error handling works correctly: agent 1 tells the customer a manager will
+follow up — it does not fabricate an approval.
+
+**Takeaway:** After a deploy that adds a `connections` entry, old instances
+may not have the env var until they are replaced. The import-time log line
+makes this diagnosable. Cold starts on agent 2 are a separate issue (expected
+for serverless A2A runtimes).
+
+---
+
 ## Uitleg in simpele woorden
 
 1. EscalationAgent is een tweede agent die moeilijke klantenzaken beoordeelt en een aanbeveling geeft aan een menselijke manager — hij keurt nooit zelf iets goed.

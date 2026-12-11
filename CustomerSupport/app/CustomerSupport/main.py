@@ -102,36 +102,40 @@ def get_product_info(query: str) -> str:
 # --- Escalation Tool (A2A) ---
 
 ESCALATION_AGENT_ARN = os.environ.get("RUNTIME_ESCALATION_AGENT_ARN")
+log.info(f"RUNTIME_ESCALATION_AGENT_ARN at import: {'SET' if ESCALATION_AGENT_ARN else 'NOT SET'}")
 
 @tool
-def escalate_to_specialist(order_id: str, amount: float, reason: str, case_summary: str) -> str:
+def escalate_to_specialist(case_summary: str, order_id: str = "", amount: float = 0.0, reason: str = "") -> str:
     """Escalate a difficult case to the escalation specialist for review.
     Use this when a refund is denied by policy, or the customer is clearly frustrated.
     The specialist will independently verify facts and return a recommendation
     for a human manager. This tool does NOT approve or process anything.
 
     Args:
-        order_id: The order ID (e.g., 'ORD-12345')
-        amount: The refund amount in dollars
-        reason: The reason for the refund request
-        case_summary: A summary of the case including product ID, customer complaint, and what has been tried so far
+        case_summary: A summary of the case including the customer complaint and what has been tried so far
+        order_id: The order ID if known (e.g., 'ORD-12345')
+        amount: The refund amount in dollars, if applicable
+        reason: The reason for the refund request, if applicable
 
     Returns:
         The escalation specialist's recommendation for a human manager
     """
     if not ESCALATION_AGENT_ARN:
+        log.warning("RUNTIME_ESCALATION_AGENT_ARN is not set — escalation unavailable")
         return "Escalation service is not available. Please ask the customer to contact support directly for further assistance with their case."
 
     try:
         url = build_runtime_url(ESCALATION_AGENT_ARN)
         escalation_agent = A2AAgent(endpoint=url, timeout=120)
-        message = (
-            f"ESCALATION CASE:\n"
-            f"Order: {order_id}\n"
-            f"Amount: ${amount}\n"
-            f"Reason: {reason}\n"
-            f"Summary: {case_summary}"
-        )
+        parts = ["ESCALATION CASE:"]
+        if order_id:
+            parts.append(f"Order: {order_id}")
+        if amount:
+            parts.append(f"Amount: ${amount}")
+        if reason:
+            parts.append(f"Reason: {reason}")
+        parts.append(f"Summary: {case_summary}")
+        message = "\n".join(parts)
         result = asyncio.get_event_loop().run_until_complete(
             escalation_agent.invoke_async(message)
         )
