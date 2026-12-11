@@ -30,6 +30,12 @@
           ]
         }
       },
+      "envVars": [
+        {
+          "name": "ESCALATION_ENABLED",
+          "value": "true"
+        }
+      ],
       "additionalPolicies": ["escalation-invoke-policy.json"],
       "connections": [
         {
