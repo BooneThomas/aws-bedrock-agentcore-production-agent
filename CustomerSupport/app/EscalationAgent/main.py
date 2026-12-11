@@ -34,11 +34,9 @@ Always respond with this structure:
 - **DENY**: The request is clearly outside policy with no mitigating circumstances, confirmed by tool verification.
 - **NEED_MORE_INFO**: The case summary is incomplete or contradicts what your tools report. State what information is missing or inconsistent."""
 
-mcp_clients = get_all_gateway_mcp_clients()
-tools = list(mcp_clients)
-
-
 def create_agent(context_id: str) -> Agent:
+    mcp_clients = get_all_gateway_mcp_clients()
+    tools = list(mcp_clients)
     return Agent(
         name="EscalationAgent",
         description="Escalation specialist that verifies facts and recommends actions for a human manager.",

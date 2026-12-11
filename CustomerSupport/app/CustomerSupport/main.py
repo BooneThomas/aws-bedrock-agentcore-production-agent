@@ -158,11 +158,28 @@ def _invoke_a2a(arn, message_text, timeout=90):
         for chunk in response.get("response", []):
             body_parts.append(chunk.decode("utf-8"))
     raw = "".join(body_parts)
+    log.info(f"A2A raw response length: {len(raw)}")
     result = json.loads(raw)
+    log.info(f"A2A response keys: {list(result.keys())}")
     task = result.get("result", {})
-    status_msg = task.get("status", {}).get("message", {})
-    parts = status_msg.get("parts", [])
-    texts = [p["text"] for p in parts if p.get("kind") == "text" and "text" in p]
+    if task:
+        log.info(f"A2A result keys: {list(task.keys())}")
+        status = task.get("status", {})
+        log.info(f"A2A status: state={status.get('state')}, message keys={list(status.get('message', {}).keys()) if isinstance(status.get('message'), dict) else type(status.get('message'))}")
+    artifacts = task.get("artifacts", [])
+    texts = []
+    for artifact in artifacts:
+        for part in artifact.get("parts", []):
+            if part.get("kind") == "text" and "text" in part:
+                texts.append(part["text"])
+    if not texts:
+        status_msg = task.get("status", {}).get("message", {})
+        if isinstance(status_msg, dict):
+            for part in status_msg.get("parts", []):
+                if part.get("kind") == "text" and "text" in part:
+                    texts.append(part["text"])
+    if not texts:
+        log.warning(f"A2A response: could not extract text. Result structure: {json.dumps(result, default=str)[:500]}")
     return "\n".join(texts) if texts else None
 
 

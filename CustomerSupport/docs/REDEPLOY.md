@@ -269,3 +269,18 @@ The policy file (`app/CustomerSupport/escalation-invoke-policy.json`) grants
 `bedrock-agentcore:InvokeAgentRuntime` on
 `...runtime/CustomerSupport_EscalationAgent-*/runtime-endpoint/*`.
 This deploys via CDK — no manual IAM changes needed.
+
+### 7. Exported harness: MCP client init must be deferred to request time
+`agentcore export harness` generates module-level MCP gateway client
+initialization. For runtimes that use `@requires_access_token` with outbound
+OAuth (`gateway-egress-oauth`), the token exchange needs the Workload Access
+Token (WAT), which is only available per-request. Module-level init produces
+a 403 from the gateway.
+
+**Fix:** In the exported `main.py`, move `get_all_gateway_mcp_clients()` from
+module scope into the per-request agent factory (`create_agent(context_id)`).
+
+### 8. A2A response: text is in `artifacts`, not `status.message`
+The `StrandsA2AExecutor` A2A response places agent output in
+`result.artifacts[].parts[]`. Parsing `result.status.message.parts` returns
+nothing. Any custom A2A response parser must check `artifacts` first.
