@@ -29,7 +29,16 @@
             "73stlc3btio24lnrfieuovooak"
           ]
         }
-      }
+      },
+      "connections": [
+        {
+          "id": "escalation-agent",
+          "to": {
+            "type": "runtime",
+            "arn": "arn:aws:bedrock-agentcore:us-east-1:236572658754:runtime/CustomerSupport_EscalationAgent-57VGc0Fy6V"
+          }
+        }
+      ]
     },
     {
       "name": "EscalationAgent",

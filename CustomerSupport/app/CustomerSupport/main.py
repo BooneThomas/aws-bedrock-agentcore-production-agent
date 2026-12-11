@@ -1,10 +1,14 @@
 from strands import Agent, tool
 from strands.telemetry.config import StrandsTelemetry
+from strands.agent.a2a_agent import A2AAgent
 from bedrock_agentcore.runtime import BedrockAgentCoreApp
+from bedrock_agentcore.runtime.a2a import build_runtime_url
 from model.load import load_model
 from mcp_client.client import get_streamable_http_mcp_client, get_gateway_mcp_client
 from memory.session import get_memory_session_manager
+import asyncio
 import jwt
+import os
 
 StrandsTelemetry().setup_otlp_exporter()
 
@@ -30,7 +34,16 @@ warranty?") can be recorded as ownership. Therefore:
   unless they said so in this conversation or a tool output confirms it.
 - If a recalled fact seems relevant, ASK rather than assert.
 Use <user_context> to choose which tool to call and to address the customer by name — never
-as a product fact you repeat back to them."""
+as a product fact you repeat back to them.
+
+ESCALATION RULES:
+- If a refund is denied by the policy engine, or the customer is clearly frustrated,
+  use escalate_to_specialist to get an independent recommendation from the escalation team.
+- The escalation specialist's response is a RECOMMENDATION for a human manager, not an approval.
+  NEVER tell the customer a refund has been approved or processed based on the specialist's output.
+  Instead, say the case has been reviewed and a recommendation has been sent to a manager.
+- NEVER invent contact details such as email addresses, phone numbers, or URLs.
+  If you do not know the real contact information, say "our support team will follow up"."""
 
 # --- Customer Support Tools ---
 
@@ -86,6 +99,48 @@ def get_product_info(query: str) -> str:
         return "Found products:\n" + "\n".join(results)
     return f"No products found matching '{query}'."
 
+# --- Escalation Tool (A2A) ---
+
+ESCALATION_AGENT_ARN = os.environ.get("RUNTIME_ESCALATION_AGENT_ARN")
+
+@tool
+def escalate_to_specialist(order_id: str, amount: float, reason: str, case_summary: str) -> str:
+    """Escalate a difficult case to the escalation specialist for review.
+    Use this when a refund is denied by policy, or the customer is clearly frustrated.
+    The specialist will independently verify facts and return a recommendation
+    for a human manager. This tool does NOT approve or process anything.
+
+    Args:
+        order_id: The order ID (e.g., 'ORD-12345')
+        amount: The refund amount in dollars
+        reason: The reason for the refund request
+        case_summary: A summary of the case including product ID, customer complaint, and what has been tried so far
+
+    Returns:
+        The escalation specialist's recommendation for a human manager
+    """
+    if not ESCALATION_AGENT_ARN:
+        return "Escalation service is not available. Please ask the customer to contact support directly for further assistance with their case."
+
+    try:
+        url = build_runtime_url(ESCALATION_AGENT_ARN)
+        escalation_agent = A2AAgent(endpoint=url, timeout=120)
+        message = (
+            f"ESCALATION CASE:\n"
+            f"Order: {order_id}\n"
+            f"Amount: ${amount}\n"
+            f"Reason: {reason}\n"
+            f"Summary: {case_summary}"
+        )
+        result = asyncio.get_event_loop().run_until_complete(
+            escalation_agent.invoke_async(message)
+        )
+        content = result.message.get("content", [])
+        texts = [block["text"] for block in content if "text" in block]
+        return "\n".join(texts) if texts else "The escalation specialist did not return a recommendation."
+    except Exception as e:
+        return f"Could not reach the escalation specialist at this time. Error: {e}. Please let the customer know their case will be reviewed by a manager and they will be contacted."
+
 # --- Agent Setup ---
 
 _agent = None
@@ -97,7 +152,7 @@ def get_or_create_agent(session_id, user_id, auth_header):
 
     # MCP clients: Exa AI (web search) + AgentCore Gateway (Lambda tools)
     mcp_clients = [get_streamable_http_mcp_client(), get_gateway_mcp_client(auth_header)]
-    tools = [get_return_policy, get_product_info]
+    tools = [get_return_policy, get_product_info, escalate_to_specialist]
 
     for mcp_client in mcp_clients:
         if mcp_client:
