@@ -459,6 +459,28 @@ MCP client initialization. For runtimes that use `@requires_access_token` with
 outbound OAuth, this must be deferred to request time. The EXPORT_NOTES.md did
 not flag this.
 
+**Simpele uitleg — waarom de gateway-token pas tijdens een request werkt:**
+
+Elke agent in AgentCore draait als een serverloze functie. Wanneer zo'n
+functie voor het eerst opstart (cold start), laadt Python alle code in het
+geheugen — dat is het "module level". Op dat moment is er nog geen
+klantverzoek binnengekomen: de agent staat alleen maar klaar.
+
+De gateway (de deur naar tools als WarrantyCheck) eist een toegangstoken —
+een soort digitaal pasje dat bewijst wie je bent. Dat pasje wordt aangemaakt
+door de AgentCore Identity-service, maar die heeft een Workload Access Token
+(WAT) nodig als bewijs dat de agent echt op het platform draait. Die WAT
+wordt meegegeven in de headers van elk binnenkomend verzoek — pas als een
+klant iets vraagt.
+
+Het probleem was: de code probeerde het pasje aan te vragen bij het opstarten,
+toen er nog geen verzoek was en dus geen WAT beschikbaar. Zonder geldig
+pasje weigerde de gateway de verbinding (403 Forbidden).
+
+De fix: vraag het pasje pas aan op het moment dat er een echt verzoek
+binnenkomt (in `create_agent()`). Dan is de WAT er wél, en werkt de
+token-uitwisseling.
+
 ## Finding: A2A Response Parsing — Artifacts vs Status Message (Step 2 fix)
 
 The A2A JSON-RPC `message/send` response from `StrandsA2AExecutor` places the
@@ -474,6 +496,25 @@ returned `None` when the agent completed successfully.
 
 **Fix:** Updated `_invoke_a2a` to check `artifacts` first, then fall back to
 `status.message`. Added logging for response structure diagnostics.
+
+**Simpele uitleg — waarom het antwoord in artifacts[] zit en niet in
+status.message:**
+
+Het A2A-protocol (Agent-to-Agent) is gebaseerd op een taak-model: je stuurt
+een bericht, de andere agent maakt er een "taak" van, en stuurt het resultaat
+terug. Elke taak heeft twee plekken voor informatie:
+
+- `status.message` — een kort statusbericht, zoals "ik ben bezig" of "er ging
+  iets mis". Dit is bedoeld voor de voortgang, niet voor het volledige
+  antwoord.
+- `artifacts` — de daadwerkelijke output van de agent: het volledige advies,
+  de analyse, de aanbeveling. Dit is het "werkstuk" dat de agent aflevert.
+
+De Strands A2A-executor zet het volledige antwoord van de agent in `artifacts`
+(het werkstuk) en laat `status.message` leeg (alleen `state: "completed"`).
+Dat is logisch: het statusbericht zegt "klaar", en het werkstuk bevat het
+resultaat. De oorspronkelijke code keek alleen naar het statusbericht en vond
+niets — alsof je op een pakbon kijkt in plaats van het pakket open te maken.
 
 ## Finding: UTF-8 Streaming Decode on Large Responses (Step 2 testing)
 
