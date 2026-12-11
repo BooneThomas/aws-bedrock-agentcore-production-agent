@@ -5,6 +5,7 @@ from model.load import load_model
 from mcp_client.client import get_streamable_http_mcp_client, get_gateway_mcp_client
 from memory.session import get_memory_session_manager
 import boto3
+import codecs
 import json
 import jwt
 import os
@@ -147,17 +148,24 @@ def _invoke_a2a(arn, message_text, timeout=90):
         payload=json.dumps(jsonrpc_msg).encode(),
     )
     content_type = response.get("contentType", "")
-    body_parts = []
+    raw_bytes = bytearray()
     if "text/event-stream" in content_type:
         for line in response["response"].iter_lines(chunk_size=10):
             if line:
-                decoded = line.decode("utf-8")
-                if decoded.startswith("data: "):
-                    body_parts.append(decoded[6:])
+                raw_bytes.extend(line)
+                raw_bytes.extend(b"\n")
     else:
         for chunk in response.get("response", []):
-            body_parts.append(chunk.decode("utf-8"))
-    raw = "".join(body_parts)
+            raw_bytes.extend(chunk)
+    full_text = raw_bytes.decode("utf-8")
+    if "text/event-stream" in content_type:
+        body_parts = []
+        for line in full_text.splitlines():
+            if line.startswith("data: "):
+                body_parts.append(line[6:])
+        raw = "".join(body_parts)
+    else:
+        raw = full_text
     log.info(f"A2A raw response length: {len(raw)}")
     result = json.loads(raw)
     log.info(f"A2A response keys: {list(result.keys())}")
